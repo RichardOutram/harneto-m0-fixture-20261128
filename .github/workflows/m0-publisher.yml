@@ -1,0 +1,49 @@
+name: M0 trusted publisher
+on:
+  push:
+    branches: [m0-trusted-publisher]
+permissions: {}
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      head: ${{ steps.fixture.outputs.head }}
+    steps:
+      - id: fixture
+        name: Verify the exact fixture head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/1" --jq .head.sha)
+          [[ "$head" =~ ^[a-f0-9]{40}$ ]]
+          checkout=$(mktemp -d)
+          git -C "$checkout" init -q
+          git -C "$checkout" fetch --no-tags "https://github.com/$GITHUB_REPOSITORY.git" "$head"
+          git -C "$checkout" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$checkout" rev-parse HEAD)" = "$head"
+          test -z "$(git -C "$checkout" status --porcelain)"
+          test "$(cat "$checkout/fixture.txt")" = candidate
+          printf 'head=%s\n' "$head" >> "$GITHUB_OUTPUT"
+  publish:
+    needs: evaluate
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+      statuses: write
+    steps:
+      - name: Publish a status on the evaluated head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ needs.evaluate.outputs.head }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/pulls/1" --jq .head.sha)" = "$HEAD_SHA"
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
+            -f context=harneto/m0-app-evaluator -f state=success \
+            -f description='Hosted evaluator passed on the exact PR head' \
+            --jq '{id,state,context,creator:.creator.login}'
